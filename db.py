@@ -264,7 +264,7 @@ async def delete_old_sent_outbox_rows(*, retain_days: int) -> int:
     pool = _require_pool()
     async with pool.acquire() as conn:
         status = await conn.execute(
-            "DELETE FROM outbox WHERE status = 'sent' AND sent_at < NOW() - $1",
+            "DELETE FROM outbox WHERE status = 'sent' AND sent_at < NOW() - $1::interval",
             timedelta(days=retain_days),
         )
     return _deleted_count(status)
