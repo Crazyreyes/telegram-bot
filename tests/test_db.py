@@ -92,13 +92,20 @@ class FakePool:
         return FakeAcquire(self.conn)
 
 
+def make_database(conn, monkeypatch):
+    """A Database whose pool is a fake, for testing."""
+    pool = FakePool(conn)
+    database = db.Database("postgresql://test")
+    monkeypatch.setattr(database, "_pool", pool)
+    return database, pool
+
+
 @pytest.mark.asyncio
 async def test_log_twitch_event_inserts_event_only(monkeypatch):
     conn = FakeConnection(event_id=42)
-    pool = FakePool(conn)
-    monkeypatch.setattr(db, "_pool", pool)
+    database, pool = make_database(conn, monkeypatch)
 
-    event_id = await db.log_twitch_event(
+    event_id = await database.log_twitch_event(
         twitch_username="teststreamer",
         event_type="STARTUP_OFFLINE",
         message="Detected offline during monitor startup.",
@@ -123,10 +130,9 @@ async def test_log_twitch_event_with_notification_inserts_both_in_one_transactio
     monkeypatch,
 ):
     conn = FakeConnection(event_id=42)
-    pool = FakePool(conn)
-    monkeypatch.setattr(db, "_pool", pool)
+    database, pool = make_database(conn, monkeypatch)
 
-    event_id = await db.log_twitch_event(
+    event_id = await database.log_twitch_event(
         twitch_username="teststreamer",
         event_type="LIVE",
         message="TestStreamer is now LIVE!",
@@ -155,17 +161,17 @@ async def test_log_twitch_event_with_notification_inserts_both_in_one_transactio
 
 @pytest.mark.asyncio
 async def test_log_twitch_event_notification_needs_chat_and_message(monkeypatch):
-    monkeypatch.setattr(db, "_pool", None)
+    database = db.Database("postgresql://test")
 
     with pytest.raises(ValueError, match="must be given together"):
-        await db.log_twitch_event(
+        await database.log_twitch_event(
             twitch_username="teststreamer",
             event_type="LIVE",
             notify_chat_id="123456",
         )
 
     with pytest.raises(ValueError, match="must be given together"):
-        await db.log_twitch_event(
+        await database.log_twitch_event(
             twitch_username="teststreamer",
             event_type="LIVE",
             notify_message="TestStreamer is now LIVE!",
@@ -175,11 +181,10 @@ async def test_log_twitch_event_notification_needs_chat_and_message(monkeypatch)
 @pytest.mark.asyncio
 async def test_log_twitch_event_rolls_back_when_outbox_insert_fails(monkeypatch):
     conn = FakeConnection(event_id=42, fail_outbox=True)
-    pool = FakePool(conn)
-    monkeypatch.setattr(db, "_pool", pool)
+    database, pool = make_database(conn, monkeypatch)
 
     with pytest.raises(RuntimeError, match="outbox insert failed"):
-        await db.log_twitch_event(
+        await database.log_twitch_event(
             twitch_username="teststreamer",
             event_type="LIVE",
             message="TestStreamer is now LIVE!",
@@ -197,10 +202,10 @@ async def test_log_twitch_event_rolls_back_when_outbox_insert_fails(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_log_twitch_event_without_pool_raises(monkeypatch):
-    monkeypatch.setattr(db, "_pool", None)
+    database = db.Database("postgresql://test")
 
     with pytest.raises(RuntimeError, match="Database has not been initialized"):
-        await db.log_twitch_event(
+        await database.log_twitch_event(
             twitch_username="teststreamer",
             event_type="LIVE",
         )
@@ -224,28 +229,37 @@ def test_schema_creates_outbox_table():
 
 
 @pytest.mark.asyncio
-async def test_init_db_runs_schema(monkeypatch):
+async def test_database_init_runs_schema(monkeypatch):
     conn = FakeConnection()
     pool = FakePool(conn)
 
     async def fake_create_pool(**kwargs):
         return pool
 
-    monkeypatch.setattr(db, "_pool", None)
+    database = db.Database("postgresql://test")
     monkeypatch.setattr(db.asyncpg, "create_pool", fake_create_pool)
 
-    await db.init_db()
+    await database.init()
 
-    assert db._pool is pool
+    assert database._pool is pool
     assert len(conn.executes) == 1
     assert conn.executes[0][0] == db.SCHEMA_SQL
+
+
+def test_two_databases_have_separate_pools():
+    first = db.Database("postgresql://one")
+    second = db.Database("postgresql://two")
+    first._pool = object()
+
+    # No shared module state: giving one instance a pool leaves the
+    # other uninitialized.
+    assert second._pool is None
 
 
 @pytest.mark.asyncio
 async def test_log_twitch_event_retries_after_timeout(monkeypatch):
     conn = FakeConnection(event_id=42, fail_fetchval_times=1)
-    pool = FakePool(conn)
-    monkeypatch.setattr(db, "_pool", pool)
+    database, pool = make_database(conn, monkeypatch)
 
     sleep_calls = []
 
@@ -254,7 +268,7 @@ async def test_log_twitch_event_retries_after_timeout(monkeypatch):
 
     monkeypatch.setattr(db.asyncio, "sleep", fake_sleep)
 
-    event_id = await db.log_twitch_event(
+    event_id = await database.log_twitch_event(
         twitch_username="teststreamer",
         event_type="LIVE",
         message="TestStreamer is now LIVE!",
@@ -273,8 +287,7 @@ async def test_log_twitch_event_retries_after_timeout(monkeypatch):
 @pytest.mark.asyncio
 async def test_log_twitch_event_gives_up_after_max_attempts(monkeypatch):
     conn = FakeConnection(event_id=42, fail_fetchval_times=10)
-    pool = FakePool(conn)
-    monkeypatch.setattr(db, "_pool", pool)
+    database, pool = make_database(conn, monkeypatch)
 
     sleep_calls = []
 
@@ -284,7 +297,7 @@ async def test_log_twitch_event_gives_up_after_max_attempts(monkeypatch):
     monkeypatch.setattr(db.asyncio, "sleep", fake_sleep)
 
     with pytest.raises(TimeoutError, match="query timed out"):
-        await db.log_twitch_event(
+        await database.log_twitch_event(
             twitch_username="teststreamer",
             event_type="LIVE",
             message="TestStreamer is now LIVE!",
@@ -308,10 +321,9 @@ async def test_claim_outbox_rows(monkeypatch):
         }
     ]
     conn = FakeConnection(fetch_rows=rows)
-    pool = FakePool(conn)
-    monkeypatch.setattr(db, "_pool", pool)
+    database, pool = make_database(conn, monkeypatch)
 
-    claimed = await db.claim_outbox_rows(limit=5, lease_seconds=60)
+    claimed = await database.claim_outbox_rows(limit=5, lease_seconds=60)
 
     assert claimed == rows
 
@@ -326,10 +338,9 @@ async def test_claim_outbox_rows(monkeypatch):
 @pytest.mark.asyncio
 async def test_mark_outbox_sent(monkeypatch):
     conn = FakeConnection()
-    pool = FakePool(conn)
-    monkeypatch.setattr(db, "_pool", pool)
+    database, pool = make_database(conn, monkeypatch)
 
-    await db.mark_outbox_sent(7)
+    await database.mark_outbox_sent(7)
 
     assert len(conn.executes) == 1
     sql, args = conn.executes[0]
@@ -341,10 +352,9 @@ async def test_mark_outbox_sent(monkeypatch):
 @pytest.mark.asyncio
 async def test_schedule_outbox_retry(monkeypatch):
     conn = FakeConnection()
-    pool = FakePool(conn)
-    monkeypatch.setattr(db, "_pool", pool)
+    database, pool = make_database(conn, monkeypatch)
 
-    await db.schedule_outbox_retry(
+    await database.schedule_outbox_retry(
         7, attempts=2, error="Telegram down", backoff_seconds=120
     )
 
@@ -358,10 +368,9 @@ async def test_schedule_outbox_retry(monkeypatch):
 @pytest.mark.asyncio
 async def test_mark_outbox_failed(monkeypatch):
     conn = FakeConnection()
-    pool = FakePool(conn)
-    monkeypatch.setattr(db, "_pool", pool)
+    database, pool = make_database(conn, monkeypatch)
 
-    await db.mark_outbox_failed(7, attempts=5, error="Telegram down")
+    await database.mark_outbox_failed(7, attempts=5, error="Telegram down")
 
     assert len(conn.executes) == 1
     sql, args = conn.executes[0]
@@ -373,10 +382,9 @@ async def test_mark_outbox_failed(monkeypatch):
 @pytest.mark.asyncio
 async def test_delete_old_sent_outbox_rows(monkeypatch):
     conn = FakeConnection(execute_result="DELETE 7")
-    pool = FakePool(conn)
-    monkeypatch.setattr(db, "_pool", pool)
+    database, pool = make_database(conn, monkeypatch)
 
-    deleted = await db.delete_old_sent_outbox_rows(retain_days=30)
+    deleted = await database.delete_old_sent_outbox_rows(retain_days=30)
 
     assert deleted == 7
 
@@ -392,9 +400,8 @@ async def test_delete_old_sent_outbox_rows_unparsable_status_returns_zero(
     monkeypatch,
 ):
     conn = FakeConnection(execute_result="OK")
-    pool = FakePool(conn)
-    monkeypatch.setattr(db, "_pool", pool)
+    database, pool = make_database(conn, monkeypatch)
 
-    deleted = await db.delete_old_sent_outbox_rows(retain_days=30)
+    deleted = await database.delete_old_sent_outbox_rows(retain_days=30)
 
     assert deleted == 0

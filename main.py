@@ -6,8 +6,8 @@ from logging.handlers import RotatingFileHandler
 from telegram.ext import Application
 from telegram.error import NetworkError, TelegramError
 
-from config import BOT_TOKEN, DUMP_CHAT_ID
-from db import close_db, init_db
+from config import BOT_TOKEN, DATABASE_URL, DUMP_CHAT_ID
+from db import Database
 from outbox_worker import run_outbox_worker
 from telegram_utils import send_message_with_retry
 from twitch_monitor import start_twitch_monitor
@@ -56,7 +56,9 @@ async def error_handler(update, context):
 
 
 async def post_init(application):
-    await init_db()
+    database = Database(DATABASE_URL)
+    await database.init()
+    application.bot_data["database"] = database
 
     me = await application.bot.get_me()
     application.bot_data["username"] = me.username
@@ -70,10 +72,12 @@ async def post_init(application):
     except TelegramError:
         # A rejected startup notice must not stop the bot starting.
         logger.exception("Startup notice rejected.")
-    twitch_task = asyncio.create_task(start_twitch_monitor(application.bot))
+    twitch_task = asyncio.create_task(
+        start_twitch_monitor(application.bot, database)
+    )
     application.bot_data["twitch_task"] = twitch_task
 
-    outbox_task = asyncio.create_task(run_outbox_worker(application.bot))
+    outbox_task = asyncio.create_task(run_outbox_worker(application.bot, database))
     application.bot_data["outbox_task"] = outbox_task
 
 
@@ -92,7 +96,10 @@ async def post_stop(application):
             except asyncio.CancelledError:
                 logger.info(label)
 
-    await close_db()
+    database = application.bot_data.get("database")
+
+    if database is not None:
+        await database.close()
 
 
 # Register the handler

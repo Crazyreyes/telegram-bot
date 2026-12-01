@@ -7,6 +7,16 @@ import pytest
 import twitch_monitor
 from twitch_monitor import get_stream_event
 
+
+class FakeDatabase:
+    """Stands in for Database; records logged events."""
+
+    def __init__(self, logged_events):
+        self.logged_events = logged_events
+
+    async def log_twitch_event(self, **kwargs):
+        self.logged_events.append(kwargs)
+
 def test_offline_to_offline():
     previous_state = {
         "live": False,
@@ -125,9 +135,6 @@ async def test_check_streamer_live(monkeypatch):
     logged_events = []
     sent_messages = []
 
-    async def fake_log_twitch_event(**kwargs):
-        logged_events.append(kwargs)
-
     async def fake_send_message(*args, **kwargs):
         sent_messages.append((args, kwargs))
 
@@ -135,12 +142,6 @@ async def test_check_streamer_live(monkeypatch):
         twitch_monitor,
         "get_stream_data",
         fake_get_stream_data,
-    )
-
-    monkeypatch.setattr(
-        twitch_monitor,
-        "log_twitch_event",
-        fake_log_twitch_event,
     )
 
     class FakeBot:
@@ -151,6 +152,7 @@ async def test_check_streamer_live(monkeypatch):
     await twitch_monitor.check_streamer(
         {"username": "teststreamer"},
         bot,
+        FakeDatabase(logged_events),
     )
 
     assert twitch_monitor.stream_state["teststreamer"]["live"] is True
@@ -197,9 +199,6 @@ async def test_check_streamer_goes_live(monkeypatch):
     logged_events = []
     sent_messages = []
 
-    async def fake_log_twitch_event(**kwargs):
-        logged_events.append(kwargs)
-
     async def fake_send_message(*args, **kwargs):
         sent_messages.append((args, kwargs))
 
@@ -207,12 +206,6 @@ async def test_check_streamer_goes_live(monkeypatch):
         twitch_monitor,
         "get_stream_data",
         fake_get_stream_data,
-    )
-
-    monkeypatch.setattr(
-        twitch_monitor,
-        "log_twitch_event",
-        fake_log_twitch_event,
     )
 
     class FakeBot:
@@ -224,6 +217,7 @@ async def test_check_streamer_goes_live(monkeypatch):
     await twitch_monitor.check_streamer(
         {"username": "teststreamer"},
         bot,
+        FakeDatabase(logged_events),
     )
 
     assert twitch_monitor.stream_state["teststreamer"]["live"] is True
@@ -263,9 +257,6 @@ async def test_check_streamer_goes_offline(monkeypatch):
     logged_events = []
     sent_messages = []
 
-    async def fake_log_twitch_event(**kwargs):
-        logged_events.append(kwargs)
-
     class FakeBot:
 
         async def send_message(self, *args, **kwargs):
@@ -277,17 +268,12 @@ async def test_check_streamer_goes_offline(monkeypatch):
         fake_get_stream_data,
     )
 
-    monkeypatch.setattr(
-        twitch_monitor,
-        "log_twitch_event",
-        fake_log_twitch_event,
-    )
-
     bot = FakeBot()
 
     await twitch_monitor.check_streamer(
         {"username": "teststreamer"},
         bot,
+        FakeDatabase(logged_events),
     )
 
     assert twitch_monitor.stream_state["teststreamer"]["live"] is False
@@ -344,9 +330,6 @@ async def test_check_streamer_title_update(monkeypatch):
     logged_events = []
     sent_messages = []
 
-    async def fake_log_twitch_event(**kwargs):
-        logged_events.append(kwargs)
-
     class FakeBot:
 
         async def send_message(self, *args, **kwargs):
@@ -358,17 +341,12 @@ async def test_check_streamer_title_update(monkeypatch):
         fake_get_stream_data,
     )
 
-    monkeypatch.setattr(
-        twitch_monitor,
-        "log_twitch_event",
-        fake_log_twitch_event,
-    )
-
     bot = FakeBot()
 
     await twitch_monitor.check_streamer(
         {"username": "teststreamer"},
         bot,
+        FakeDatabase(logged_events),
     )
 
     assert twitch_monitor.stream_state["teststreamer"]["live"] is True
@@ -424,9 +402,6 @@ async def test_check_streamer_game_update(monkeypatch):
     logged_events = []
     sent_messages = []
 
-    async def fake_log_twitch_event(**kwargs):
-        logged_events.append(kwargs)
-
     class FakeBot:
 
         async def send_message(self, *args, **kwargs):
@@ -438,17 +413,12 @@ async def test_check_streamer_game_update(monkeypatch):
         fake_get_stream_data,
     )
 
-    monkeypatch.setattr(
-        twitch_monitor,
-        "log_twitch_event",
-        fake_log_twitch_event,
-    )
-
     bot = FakeBot()
 
     await twitch_monitor.check_streamer(
         {"username": "teststreamer"},
         bot,
+        FakeDatabase(logged_events),
     )
 
     assert twitch_monitor.stream_state["teststreamer"]["live"] is True
@@ -504,9 +474,6 @@ async def test_check_streamer_title_and_game_update(monkeypatch):
     logged_events = []
     sent_messages = []
 
-    async def fake_log_twitch_event(**kwargs):
-        logged_events.append(kwargs)
-
     class FakeBot:
 
         async def send_message(self, *args, **kwargs):
@@ -518,17 +485,12 @@ async def test_check_streamer_title_and_game_update(monkeypatch):
         fake_get_stream_data,
     )
 
-    monkeypatch.setattr(
-        twitch_monitor,
-        "log_twitch_event",
-        fake_log_twitch_event,
-    )
-
     bot = FakeBot()
 
     await twitch_monitor.check_streamer(
         {"username": "teststreamer"},
         bot,
+        FakeDatabase(logged_events),
     )
 
     assert twitch_monitor.stream_state["teststreamer"]["live"] is True
@@ -571,7 +533,7 @@ async def test_check_all_refreshes_expired_token(monkeypatch):
     calls = []
     token_refreshes = []
 
-    async def fake_check_streamer(streamer, bot):
+    async def fake_check_streamer(streamer, bot, database):
 
         calls.append(streamer["username"])
 
@@ -604,7 +566,7 @@ async def test_check_all_refreshes_expired_token(monkeypatch):
     twitch_monitor.TWITCH_STREAMERS = [{"username": "teststreamer"}]
 
     try:
-        await twitch_monitor.check_all(None)
+        await twitch_monitor.check_all(None, object())
     finally:
         twitch_monitor.TWITCH_STREAMERS = original_streamers
 
@@ -625,7 +587,7 @@ async def test_check_all_handles_token_refresh_failure(monkeypatch):
     calls = []
     refresh_attempts = []
 
-    async def fake_check_streamer(streamer, bot):
+    async def fake_check_streamer(streamer, bot, database):
 
         calls.append(streamer["username"])
 
@@ -657,7 +619,7 @@ async def test_check_all_handles_token_refresh_failure(monkeypatch):
     ]
 
     try:
-        await twitch_monitor.check_all(None)
+        await twitch_monitor.check_all(None, object())
     finally:
         twitch_monitor.TWITCH_STREAMERS = original_streamers
 

@@ -10,7 +10,6 @@ from config import (
     TWITCH_CLIENT_SECRET,
     TWITCH_STREAMERS,
 )
-from db import log_twitch_event
 from telegram_utils import send_message_with_retry
 from telegram.constants import ParseMode
 from telegram.error import TelegramError
@@ -109,7 +108,7 @@ async def get_stream_data(username):
     return data
 
 
-async def check_streamer(streamer, bot):
+async def check_streamer(streamer, bot, database):
 
     username = streamer["username"]
 
@@ -122,7 +121,7 @@ async def check_streamer(streamer, bot):
         if is_live:
             stream = data["data"][0]
 
-            await log_twitch_event(
+            await database.log_twitch_event(
                 twitch_username=username,
                 event_type="STARTUP_LIVE",
                 twitch_display_name=stream["user_name"],
@@ -139,7 +138,7 @@ async def check_streamer(streamer, bot):
             }
         else:
 
-            await log_twitch_event(
+            await database.log_twitch_event(
                 twitch_username=username,
                 event_type="STARTUP_OFFLINE",
                 message="Detected offline during monitor startup.",
@@ -174,7 +173,7 @@ async def check_streamer(streamer, bot):
         message += f"📝 {escape(stream['title'])}\n\n"
         message += f"https://twitch.tv/{stream['user_login']}"
 
-        await log_twitch_event(
+        await database.log_twitch_event(
             twitch_username=username,
             event_type="LIVE",
             twitch_display_name=stream["user_name"],
@@ -203,7 +202,7 @@ async def check_streamer(streamer, bot):
 
         message += f"⚫ <b>{escape(username)}</b> is now OFFLINE!"
 
-        await log_twitch_event(
+        await database.log_twitch_event(
             twitch_username=username,
             event_type="OFFLINE",
             old_title=old_title,
@@ -254,7 +253,7 @@ async def check_streamer(streamer, bot):
 
             message += "\n\n".join(changes)
 
-            await log_twitch_event(
+            await database.log_twitch_event(
                 twitch_username=username,
                 event_type="STREAM_UPDATE",
                 twitch_display_name=stream["user_name"],
@@ -279,16 +278,16 @@ async def check_streamer(streamer, bot):
             logger.info("[TWITCH] %s updated their stream.", username)
 
 
-async def check_all(bot):
+async def check_all(bot, database):
 
     for streamer in TWITCH_STREAMERS:
         try:
-            await check_streamer(streamer, bot)
+            await check_streamer(streamer, bot, database)
         except TwitchTokenExpiredError:
             logger.warning("[TWITCH] Access token expired. Refreshing token...")
             try:
                 await get_access_token()
-                await check_streamer(streamer, bot)
+                await check_streamer(streamer, bot, database)
 
             except Exception:
                 logger.exception(
@@ -298,7 +297,7 @@ async def check_all(bot):
             logger.exception("[TWITCH] Error checking %s", streamer["username"])
 
 
-async def start_twitch_monitor(bot):
+async def start_twitch_monitor(bot, database):
     logger.info("[TWITCH] Starting Twitch monitor...")
 
     global session
@@ -312,7 +311,7 @@ async def start_twitch_monitor(bot):
                     await get_access_token()
 
                 # Check all streamers
-                await check_all(bot)
+                await check_all(bot, database)
 
                 # Send startup message only once
                 if startup_summary:
