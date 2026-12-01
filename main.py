@@ -10,7 +10,7 @@ from config import BOT_TOKEN, DATABASE_URL, DUMP_CHAT_ID
 from db import Database
 from outbox_worker import OutboxWorker
 from telegram_utils import send_message_with_retry
-from twitch_monitor import start_twitch_monitor
+from twitch_monitor import TwitchMonitor
 
 os.makedirs("logs", exist_ok=True)
 
@@ -72,9 +72,8 @@ async def post_init(application):
     except TelegramError:
         # A rejected startup notice must not stop the bot starting.
         logger.exception("Startup notice rejected.")
-    twitch_task = asyncio.create_task(
-        start_twitch_monitor(application.bot, database)
-    )
+    twitch_monitor = TwitchMonitor(application.bot, database)
+    twitch_task = asyncio.create_task(twitch_monitor.run())
     application.bot_data["twitch_task"] = twitch_task
 
     outbox_worker = OutboxWorker(application.bot, database)

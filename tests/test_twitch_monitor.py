@@ -17,6 +17,7 @@ class FakeDatabase:
     async def log_twitch_event(self, **kwargs):
         self.logged_events.append(kwargs)
 
+
 def test_offline_to_offline():
     previous_state = {
         "live": False,
@@ -112,11 +113,22 @@ def test_live_with_title_and_game_change():
     assert get_stream_event(previous_state, current_stream) == "STREAM_UPDATE"
 
 
+def test_two_monitors_have_separate_state():
+    first = twitch_monitor.TwitchMonitor(object(), object())
+    second = twitch_monitor.TwitchMonitor(object(), object())
+    first._stream_state["teststreamer"] = {
+        "live": True,
+        "title": None,
+        "game": None,
+    }
+
+    # No shared module state: seeding one monitor leaves the other empty.
+    assert second._stream_state == {}
+    assert second._startup_summary == []
+
+
 @pytest.mark.asyncio
 async def test_check_streamer_live(monkeypatch):
-
-    twitch_monitor.stream_state.clear()
-    twitch_monitor.startup_summary.clear()
 
     async def fake_get_stream_data(username):
         return {
@@ -133,33 +145,19 @@ async def test_check_streamer_live(monkeypatch):
         }
 
     logged_events = []
-    sent_messages = []
 
-    async def fake_send_message(*args, **kwargs):
-        sent_messages.append((args, kwargs))
-
-    monkeypatch.setattr(
-        twitch_monitor,
-        "get_stream_data",
-        fake_get_stream_data,
+    monitor = twitch_monitor.TwitchMonitor(
+        object(), FakeDatabase(logged_events)
     )
+    monkeypatch.setattr(monitor, "get_stream_data", fake_get_stream_data)
 
-    class FakeBot:
-        send_message = fake_send_message
+    await monitor.check_streamer({"username": "teststreamer"})
 
-    bot = FakeBot()
+    assert monitor._stream_state["teststreamer"]["live"] is True
 
-    await twitch_monitor.check_streamer(
-        {"username": "teststreamer"},
-        bot,
-        FakeDatabase(logged_events),
-    )
+    assert monitor._stream_state["teststreamer"]["title"] == ("Testing my stream")
 
-    assert twitch_monitor.stream_state["teststreamer"]["live"] is True
-
-    assert twitch_monitor.stream_state["teststreamer"]["title"] == ("Testing my stream")
-
-    assert twitch_monitor.stream_state["teststreamer"]["game"] == ("Just Chatting")
+    assert monitor._stream_state["teststreamer"]["game"] == ("Just Chatting")
 
     assert logged_events[0]["event_type"] == "STARTUP_LIVE"
 
@@ -167,20 +165,9 @@ async def test_check_streamer_live(monkeypatch):
     assert "notify_chat_id" not in logged_events[0]
     assert "notify_message" not in logged_events[0]
 
-    assert sent_messages == []
-
 
 @pytest.mark.asyncio
 async def test_check_streamer_goes_live(monkeypatch):
-
-    twitch_monitor.stream_state.clear()
-    twitch_monitor.startup_summary.clear()
-
-    twitch_monitor.stream_state["teststreamer"] = {
-        "live": False,
-        "title": None,
-        "game": None,
-    }
 
     async def fake_get_stream_data(username):
         return {
@@ -197,34 +184,24 @@ async def test_check_streamer_goes_live(monkeypatch):
         }
 
     logged_events = []
-    sent_messages = []
 
-    async def fake_send_message(*args, **kwargs):
-        sent_messages.append((args, kwargs))
-
-    monkeypatch.setattr(
-        twitch_monitor,
-        "get_stream_data",
-        fake_get_stream_data,
+    monitor = twitch_monitor.TwitchMonitor(
+        object(), FakeDatabase(logged_events)
     )
+    monkeypatch.setattr(monitor, "get_stream_data", fake_get_stream_data)
+    monitor._stream_state["teststreamer"] = {
+        "live": False,
+        "title": None,
+        "game": None,
+    }
 
-    class FakeBot:
-        async def send_message(self, *args, **kwargs):
-            sent_messages.append((args, kwargs))
+    await monitor.check_streamer({"username": "teststreamer"})
 
-    bot = FakeBot()
+    assert monitor._stream_state["teststreamer"]["live"] is True
 
-    await twitch_monitor.check_streamer(
-        {"username": "teststreamer"},
-        bot,
-        FakeDatabase(logged_events),
-    )
+    assert monitor._stream_state["teststreamer"]["title"] == ("Testing my stream")
 
-    assert twitch_monitor.stream_state["teststreamer"]["live"] is True
-
-    assert twitch_monitor.stream_state["teststreamer"]["title"] == ("Testing my stream")
-
-    assert twitch_monitor.stream_state["teststreamer"]["game"] == ("Just Chatting")
+    assert monitor._stream_state["teststreamer"]["game"] == ("Just Chatting")
 
     assert logged_events[0]["event_type"] == "LIVE"
 
@@ -233,8 +210,6 @@ async def test_check_streamer_goes_live(monkeypatch):
     assert logged_events[0]["notify_parse_mode"] == "HTML"
 
     # The notification is queued for the worker; nothing is sent directly.
-    assert sent_messages == []
-
     assert "TestStreamer" in logged_events[0]["notify_message"]
     assert "LIVE" in logged_events[0]["notify_message"]
 
@@ -242,45 +217,28 @@ async def test_check_streamer_goes_live(monkeypatch):
 @pytest.mark.asyncio
 async def test_check_streamer_goes_offline(monkeypatch):
 
-    twitch_monitor.stream_state.clear()
-    twitch_monitor.startup_summary.clear()
+    async def fake_get_stream_data(username):
+        return {"data": []}
 
-    twitch_monitor.stream_state["teststreamer"] = {
+    logged_events = []
+
+    monitor = twitch_monitor.TwitchMonitor(
+        object(), FakeDatabase(logged_events)
+    )
+    monkeypatch.setattr(monitor, "get_stream_data", fake_get_stream_data)
+    monitor._stream_state["teststreamer"] = {
         "live": True,
         "title": "Testing my stream",
         "game": "Just Chatting",
     }
 
-    async def fake_get_stream_data(username):
-        return {"data": []}
+    await monitor.check_streamer({"username": "teststreamer"})
 
-    logged_events = []
-    sent_messages = []
+    assert monitor._stream_state["teststreamer"]["live"] is False
 
-    class FakeBot:
+    assert monitor._stream_state["teststreamer"]["title"] is None
 
-        async def send_message(self, *args, **kwargs):
-            sent_messages.append((args, kwargs))
-
-    monkeypatch.setattr(
-        twitch_monitor,
-        "get_stream_data",
-        fake_get_stream_data,
-    )
-
-    bot = FakeBot()
-
-    await twitch_monitor.check_streamer(
-        {"username": "teststreamer"},
-        bot,
-        FakeDatabase(logged_events),
-    )
-
-    assert twitch_monitor.stream_state["teststreamer"]["live"] is False
-
-    assert twitch_monitor.stream_state["teststreamer"]["title"] is None
-
-    assert twitch_monitor.stream_state["teststreamer"]["game"] is None
+    assert monitor._stream_state["teststreamer"]["game"] is None
 
     assert logged_events[0]["event_type"] == "OFFLINE"
 
@@ -294,8 +252,6 @@ async def test_check_streamer_goes_offline(monkeypatch):
     assert logged_events[0]["notify_parse_mode"] == "HTML"
 
     # The notification is queued for the worker; nothing is sent directly.
-    assert sent_messages == []
-
     assert "TestStreamer" not in logged_events[0]["notify_message"]
 
     assert "OFFLINE" in logged_events[0]["notify_message"]
@@ -303,15 +259,6 @@ async def test_check_streamer_goes_offline(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_check_streamer_title_update(monkeypatch):
-
-    twitch_monitor.stream_state.clear()
-    twitch_monitor.startup_summary.clear()
-
-    twitch_monitor.stream_state["teststreamer"] = {
-        "live": True,
-        "title": "Old stream title",
-        "game": "Just Chatting",
-    }
 
     async def fake_get_stream_data(username):
         return {
@@ -328,32 +275,24 @@ async def test_check_streamer_title_update(monkeypatch):
         }
 
     logged_events = []
-    sent_messages = []
 
-    class FakeBot:
-
-        async def send_message(self, *args, **kwargs):
-            sent_messages.append((args, kwargs))
-
-    monkeypatch.setattr(
-        twitch_monitor,
-        "get_stream_data",
-        fake_get_stream_data,
+    monitor = twitch_monitor.TwitchMonitor(
+        object(), FakeDatabase(logged_events)
     )
+    monkeypatch.setattr(monitor, "get_stream_data", fake_get_stream_data)
+    monitor._stream_state["teststreamer"] = {
+        "live": True,
+        "title": "Old stream title",
+        "game": "Just Chatting",
+    }
 
-    bot = FakeBot()
+    await monitor.check_streamer({"username": "teststreamer"})
 
-    await twitch_monitor.check_streamer(
-        {"username": "teststreamer"},
-        bot,
-        FakeDatabase(logged_events),
-    )
+    assert monitor._stream_state["teststreamer"]["live"] is True
 
-    assert twitch_monitor.stream_state["teststreamer"]["live"] is True
+    assert monitor._stream_state["teststreamer"]["title"] == ("New stream title")
 
-    assert twitch_monitor.stream_state["teststreamer"]["title"] == ("New stream title")
-
-    assert twitch_monitor.stream_state["teststreamer"]["game"] == ("Just Chatting")
+    assert monitor._stream_state["teststreamer"]["game"] == ("Just Chatting")
 
     assert logged_events[0]["event_type"] == "STREAM_UPDATE"
 
@@ -366,8 +305,6 @@ async def test_check_streamer_title_update(monkeypatch):
     assert logged_events[0]["notify_parse_mode"] == "HTML"
 
     # The notification is queued for the worker; nothing is sent directly.
-    assert sent_messages == []
-
     assert "New stream title" in logged_events[0]["notify_message"]
 
     assert "Old stream title" in logged_events[0]["notify_message"]
@@ -375,15 +312,6 @@ async def test_check_streamer_title_update(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_check_streamer_game_update(monkeypatch):
-
-    twitch_monitor.stream_state.clear()
-    twitch_monitor.startup_summary.clear()
-
-    twitch_monitor.stream_state["teststreamer"] = {
-        "live": True,
-        "title": "Playing something",
-        "game": "Minecraft",
-    }
 
     async def fake_get_stream_data(username):
         return {
@@ -400,32 +328,24 @@ async def test_check_streamer_game_update(monkeypatch):
         }
 
     logged_events = []
-    sent_messages = []
 
-    class FakeBot:
-
-        async def send_message(self, *args, **kwargs):
-            sent_messages.append((args, kwargs))
-
-    monkeypatch.setattr(
-        twitch_monitor,
-        "get_stream_data",
-        fake_get_stream_data,
+    monitor = twitch_monitor.TwitchMonitor(
+        object(), FakeDatabase(logged_events)
     )
+    monkeypatch.setattr(monitor, "get_stream_data", fake_get_stream_data)
+    monitor._stream_state["teststreamer"] = {
+        "live": True,
+        "title": "Playing something",
+        "game": "Minecraft",
+    }
 
-    bot = FakeBot()
+    await monitor.check_streamer({"username": "teststreamer"})
 
-    await twitch_monitor.check_streamer(
-        {"username": "teststreamer"},
-        bot,
-        FakeDatabase(logged_events),
-    )
+    assert monitor._stream_state["teststreamer"]["live"] is True
 
-    assert twitch_monitor.stream_state["teststreamer"]["live"] is True
+    assert monitor._stream_state["teststreamer"]["title"] == ("Playing something")
 
-    assert twitch_monitor.stream_state["teststreamer"]["title"] == ("Playing something")
-
-    assert twitch_monitor.stream_state["teststreamer"]["game"] == ("Fortnite")
+    assert monitor._stream_state["teststreamer"]["game"] == ("Fortnite")
 
     assert logged_events[0]["event_type"] == "STREAM_UPDATE"
 
@@ -438,8 +358,6 @@ async def test_check_streamer_game_update(monkeypatch):
     assert logged_events[0]["notify_parse_mode"] == "HTML"
 
     # The notification is queued for the worker; nothing is sent directly.
-    assert sent_messages == []
-
     assert "Minecraft" in logged_events[0]["notify_message"]
 
     assert "Fortnite" in logged_events[0]["notify_message"]
@@ -447,15 +365,6 @@ async def test_check_streamer_game_update(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_check_streamer_title_and_game_update(monkeypatch):
-
-    twitch_monitor.stream_state.clear()
-    twitch_monitor.startup_summary.clear()
-
-    twitch_monitor.stream_state["teststreamer"] = {
-        "live": True,
-        "title": "Old title",
-        "game": "Minecraft",
-    }
 
     async def fake_get_stream_data(username):
         return {
@@ -472,32 +381,24 @@ async def test_check_streamer_title_and_game_update(monkeypatch):
         }
 
     logged_events = []
-    sent_messages = []
 
-    class FakeBot:
-
-        async def send_message(self, *args, **kwargs):
-            sent_messages.append((args, kwargs))
-
-    monkeypatch.setattr(
-        twitch_monitor,
-        "get_stream_data",
-        fake_get_stream_data,
+    monitor = twitch_monitor.TwitchMonitor(
+        object(), FakeDatabase(logged_events)
     )
+    monkeypatch.setattr(monitor, "get_stream_data", fake_get_stream_data)
+    monitor._stream_state["teststreamer"] = {
+        "live": True,
+        "title": "Old title",
+        "game": "Minecraft",
+    }
 
-    bot = FakeBot()
+    await monitor.check_streamer({"username": "teststreamer"})
 
-    await twitch_monitor.check_streamer(
-        {"username": "teststreamer"},
-        bot,
-        FakeDatabase(logged_events),
-    )
+    assert monitor._stream_state["teststreamer"]["live"] is True
 
-    assert twitch_monitor.stream_state["teststreamer"]["live"] is True
+    assert monitor._stream_state["teststreamer"]["title"] == ("New title")
 
-    assert twitch_monitor.stream_state["teststreamer"]["title"] == ("New title")
-
-    assert twitch_monitor.stream_state["teststreamer"]["game"] == ("Fortnite")
+    assert monitor._stream_state["teststreamer"]["game"] == ("Fortnite")
 
     assert logged_events[0]["event_type"] == "STREAM_UPDATE"
 
@@ -514,8 +415,6 @@ async def test_check_streamer_title_and_game_update(monkeypatch):
     assert logged_events[0]["notify_parse_mode"] == "HTML"
 
     # The notification is queued for the worker; nothing is sent directly.
-    assert sent_messages == []
-
     message = logged_events[0]["notify_message"]
 
     assert "Old title" in message
@@ -527,20 +426,19 @@ async def test_check_streamer_title_and_game_update(monkeypatch):
 @pytest.mark.asyncio
 async def test_check_all_refreshes_expired_token(monkeypatch):
 
-    twitch_monitor.stream_state.clear()
-    twitch_monitor.startup_summary.clear()
-
     calls = []
     token_refreshes = []
 
-    async def fake_check_streamer(streamer, bot, database):
+    monitor = twitch_monitor.TwitchMonitor(object(), object())
+
+    async def fake_check_streamer(streamer):
 
         calls.append(streamer["username"])
 
         if len(calls) == 1:
             raise twitch_monitor.TwitchTokenExpiredError()
 
-        twitch_monitor.stream_state[streamer["username"]] = {
+        monitor._stream_state[streamer["username"]] = {
             "live": False,
             "title": None,
             "game": None,
@@ -549,24 +447,16 @@ async def test_check_all_refreshes_expired_token(monkeypatch):
     async def fake_get_access_token():
         token_refreshes.append(True)
 
-    monkeypatch.setattr(
-        twitch_monitor,
-        "check_streamer",
-        fake_check_streamer,
-    )
+    monkeypatch.setattr(monitor, "check_streamer", fake_check_streamer)
 
-    monkeypatch.setattr(
-        twitch_monitor,
-        "get_access_token",
-        fake_get_access_token,
-    )
+    monkeypatch.setattr(monitor, "get_access_token", fake_get_access_token)
 
     original_streamers = twitch_monitor.TWITCH_STREAMERS
 
     twitch_monitor.TWITCH_STREAMERS = [{"username": "teststreamer"}]
 
     try:
-        await twitch_monitor.check_all(None, object())
+        await monitor.check_all()
     finally:
         twitch_monitor.TWITCH_STREAMERS = original_streamers
 
@@ -581,13 +471,12 @@ async def test_check_all_refreshes_expired_token(monkeypatch):
 @pytest.mark.asyncio
 async def test_check_all_handles_token_refresh_failure(monkeypatch):
 
-    twitch_monitor.stream_state.clear()
-    twitch_monitor.startup_summary.clear()
-
     calls = []
     refresh_attempts = []
 
-    async def fake_check_streamer(streamer, bot, database):
+    monitor = twitch_monitor.TwitchMonitor(object(), object())
+
+    async def fake_check_streamer(streamer):
 
         calls.append(streamer["username"])
 
@@ -599,17 +488,9 @@ async def test_check_all_handles_token_refresh_failure(monkeypatch):
 
         raise RuntimeError("Unable to refresh Twitch token")
 
-    monkeypatch.setattr(
-        twitch_monitor,
-        "check_streamer",
-        fake_check_streamer,
-    )
+    monkeypatch.setattr(monitor, "check_streamer", fake_check_streamer)
 
-    monkeypatch.setattr(
-        twitch_monitor,
-        "get_access_token",
-        fake_get_access_token,
-    )
+    monkeypatch.setattr(monitor, "get_access_token", fake_get_access_token)
 
     original_streamers = twitch_monitor.TWITCH_STREAMERS
 
@@ -619,7 +500,7 @@ async def test_check_all_handles_token_refresh_failure(monkeypatch):
     ]
 
     try:
-        await twitch_monitor.check_all(None, object())
+        await monitor.check_all()
     finally:
         twitch_monitor.TWITCH_STREAMERS = original_streamers
 
@@ -636,6 +517,8 @@ async def test_check_all_handles_token_refresh_failure(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_get_stream_data_success():
+
+    monitor = twitch_monitor.TwitchMonitor(object(), object())
 
     class FakeResponse:
 
@@ -669,30 +552,28 @@ async def test_get_stream_data_success():
 
             assert headers["Client-ID"] == twitch_monitor.TWITCH_CLIENT_ID
 
-            assert headers["Authorization"] == (f"Bearer {twitch_monitor.access_token}")
+            assert headers["Authorization"] == (f"Bearer {monitor._access_token}")
 
             return FakeResponse()
 
-    twitch_monitor.access_token = "test-access-token"
-    twitch_monitor.session = FakeSession()
+    monitor._access_token = "test-access-token"
+    monitor._session = FakeSession()
 
-    try:
-        result = await twitch_monitor.get_stream_data("teststreamer")
+    result = await monitor.get_stream_data("teststreamer")
 
-        assert result["data"][0]["id"] == "123456"
+    assert result["data"][0]["id"] == "123456"
 
-        assert result["data"][0]["user_name"] == "TestStreamer"
+    assert result["data"][0]["user_name"] == "TestStreamer"
 
-        assert result["data"][0]["title"] == "Testing my stream"
+    assert result["data"][0]["title"] == "Testing my stream"
 
-        assert result["data"][0]["game_name"] == "Just Chatting"
-
-    finally:
-        twitch_monitor.session = None
+    assert result["data"][0]["game_name"] == "Just Chatting"
 
 
 @pytest.mark.asyncio
 async def test_get_stream_data_token_expired():
+
+    monitor = twitch_monitor.TwitchMonitor(object(), object())
 
     class FakeResponse:
 
@@ -715,18 +596,16 @@ async def test_get_stream_data_token_expired():
         def get(self, url, headers):
             return FakeResponse()
 
-    twitch_monitor.session = FakeSession()
+    monitor._session = FakeSession()
 
-    try:
-        with pytest.raises(twitch_monitor.TwitchTokenExpiredError):
-            await twitch_monitor.get_stream_data("teststreamer")
-
-    finally:
-        twitch_monitor.session = None
+    with pytest.raises(twitch_monitor.TwitchTokenExpiredError):
+        await monitor.get_stream_data("teststreamer")
 
 
 @pytest.mark.asyncio
 async def test_get_stream_data_offline():
+
+    monitor = twitch_monitor.TwitchMonitor(object(), object())
 
     class FakeResponse:
 
@@ -749,28 +628,26 @@ async def test_get_stream_data_offline():
         def get(self, url, headers):
             return FakeResponse()
 
-    twitch_monitor.session = FakeSession()
+    monitor._session = FakeSession()
 
-    try:
-        result = await twitch_monitor.get_stream_data("teststreamer")
+    result = await monitor.get_stream_data("teststreamer")
 
-        assert result == {"data": []}
-
-    finally:
-        twitch_monitor.session = None
+    assert result == {"data": []}
 
 
 @pytest.mark.asyncio
 async def test_get_stream_data_without_session():
 
-    twitch_monitor.session = None
+    monitor = twitch_monitor.TwitchMonitor(object(), object())
 
     with pytest.raises(RuntimeError, match="Twitch session is not initialized"):
-        await twitch_monitor.get_stream_data("teststreamer")
+        await monitor.get_stream_data("teststreamer")
 
 
 @pytest.mark.asyncio
 async def test_get_access_token_success():
+
+    monitor = twitch_monitor.TwitchMonitor(object(), object())
 
     class FakeResponse:
 
@@ -802,13 +679,9 @@ async def test_get_access_token_success():
 
             return FakeResponse()
 
-    twitch_monitor.session = FakeSession()
-    twitch_monitor.access_token = None
+    monitor._session = FakeSession()
+    monitor._access_token = None
 
-    try:
-        await twitch_monitor.get_access_token()
+    await monitor.get_access_token()
 
-        assert twitch_monitor.access_token == "new-test-token"
-
-    finally:
-        twitch_monitor.session = None
+    assert monitor._access_token == "new-test-token"
