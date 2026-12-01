@@ -59,8 +59,9 @@ async def test_process_row_sends_and_marks_sent(monkeypatch):
     monkeypatch.setattr(outbox_worker, "send_message_with_retry", fake_send)
 
     database = FakeDatabase(mark_outbox_sent=fake_mark_sent)
+    worker = outbox_worker.OutboxWorker(object(), database)
 
-    await outbox_worker.process_row(object(), row, database)
+    await worker.process_row(row)
 
     assert sent_calls == [
         {
@@ -88,8 +89,9 @@ async def test_process_row_without_parse_mode(monkeypatch):
     monkeypatch.setattr(outbox_worker, "send_message_with_retry", fake_send)
 
     database = FakeDatabase(mark_outbox_sent=fake_mark_sent)
+    worker = outbox_worker.OutboxWorker(object(), database)
 
-    await outbox_worker.process_row(object(), row, database)
+    await worker.process_row(row)
 
     assert sent_calls == [None]
     assert marked_sent == [7]
@@ -120,8 +122,9 @@ async def test_process_row_permanent_error_marks_failed_at_once(monkeypatch):
         schedule_outbox_retry=fake_schedule,
         mark_outbox_failed=fake_mark_failed,
     )
+    worker = outbox_worker.OutboxWorker(object(), database)
 
-    await outbox_worker.process_row(object(), row, database)
+    await worker.process_row(row)
 
     # Sent once, then given up on: no retry scheduled.
     assert len(send_calls) == 1
@@ -165,8 +168,9 @@ async def test_process_row_failure_schedules_retry(monkeypatch):
         mark_outbox_failed=fake_mark_failed,
         mark_outbox_sent=fake_mark_sent,
     )
+    worker = outbox_worker.OutboxWorker(object(), database)
 
-    await outbox_worker.process_row(object(), row, database)
+    await worker.process_row(row)
 
     assert len(retried) == 1
     assert retried[0]["row_id"] == 7
@@ -200,8 +204,9 @@ async def test_process_row_failure_at_max_attempts_marks_failed(monkeypatch):
         schedule_outbox_retry=fake_schedule,
         mark_outbox_failed=fake_mark_failed,
     )
+    worker = outbox_worker.OutboxWorker(object(), database)
 
-    await outbox_worker.process_row(object(), row, database)
+    await worker.process_row(row)
 
     assert retried == []
     assert len(marked_failed) == 1
@@ -225,8 +230,9 @@ async def test_process_row_send_exception_schedules_retry(monkeypatch):
     monkeypatch.setattr(outbox_worker, "send_message_with_retry", fake_send)
 
     database = FakeDatabase(schedule_outbox_retry=fake_schedule)
+    worker = outbox_worker.OutboxWorker(object(), database)
 
-    await outbox_worker.process_row(object(), row, database)
+    await worker.process_row(row)
 
     assert len(retried) == 1
     assert retried[0]["row_id"] == 7
@@ -258,8 +264,9 @@ async def test_process_pending_rows_claims_and_processes(monkeypatch):
         claim_outbox_rows=fake_claim,
         mark_outbox_sent=fake_mark_sent,
     )
+    worker = outbox_worker.OutboxWorker(object(), database)
 
-    processed = await outbox_worker.process_pending_rows(object(), database)
+    processed = await worker.process_pending_rows()
 
     assert processed == 2
     assert claims == [
@@ -294,8 +301,9 @@ async def test_process_pending_rows_continues_after_row_error(monkeypatch):
         claim_outbox_rows=fake_claim,
         mark_outbox_sent=fake_mark_sent,
     )
+    worker = outbox_worker.OutboxWorker(object(), database)
 
-    processed = await outbox_worker.process_pending_rows(object(), database)
+    processed = await worker.process_pending_rows()
 
     # The first row failed, but the second was still sent and marked.
     assert processed == 2
@@ -316,8 +324,9 @@ async def test_process_pending_rows_empty(monkeypatch):
     monkeypatch.setattr(outbox_worker, "send_message_with_retry", fake_send)
 
     database = FakeDatabase(claim_outbox_rows=fake_claim)
+    worker = outbox_worker.OutboxWorker(object(), database)
 
-    processed = await outbox_worker.process_pending_rows(object(), database)
+    processed = await worker.process_pending_rows()
 
     assert processed == 0
     assert sent == []
@@ -328,8 +337,9 @@ async def test_run_worker_polls_until_sleep_error(monkeypatch):
     cycles = []
     cleanups = []
     sleep_calls = []
+    bot = object()
 
-    async def fake_process(bot, database):
+    async def fake_process():
         cycles.append(bot)
         return 0
 
@@ -342,14 +352,14 @@ async def test_run_worker_polls_until_sleep_error(monkeypatch):
         if len(sleep_calls) == 2:
             raise RuntimeError("stop the loop")
 
-    monkeypatch.setattr(outbox_worker, "process_pending_rows", fake_process)
     monkeypatch.setattr(outbox_worker.asyncio, "sleep", fake_sleep)
 
     database = FakeDatabase(delete_old_sent_outbox_rows=fake_cleanup)
-    bot = object()
+    worker = outbox_worker.OutboxWorker(bot, database)
+    monkeypatch.setattr(worker, "process_pending_rows", fake_process)
 
     with pytest.raises(RuntimeError, match="stop the loop"):
-        await outbox_worker.run_outbox_worker(bot, database)
+        await worker.run()
 
     assert cycles == [bot, bot]
     assert sleep_calls == [
@@ -369,8 +379,8 @@ async def test_run_worker_cleans_up_every_n_cycles(monkeypatch):
     cleanups = []
     sleep_calls = []
 
-    async def fake_process(bot, database):
-        cycles.append(bot)
+    async def fake_process():
+        cycles.append(True)
         return 0
 
     async def fake_cleanup(*, retain_days):
@@ -382,13 +392,14 @@ async def test_run_worker_cleans_up_every_n_cycles(monkeypatch):
         if len(sleep_calls) == 4:
             raise RuntimeError("stop the loop")
 
-    monkeypatch.setattr(outbox_worker, "process_pending_rows", fake_process)
     monkeypatch.setattr(outbox_worker.asyncio, "sleep", fake_sleep)
 
     database = FakeDatabase(delete_old_sent_outbox_rows=fake_cleanup)
+    worker = outbox_worker.OutboxWorker(object(), database)
+    monkeypatch.setattr(worker, "process_pending_rows", fake_process)
 
     with pytest.raises(RuntimeError, match="stop the loop"):
-        await outbox_worker.run_outbox_worker(object(), database)
+        await worker.run()
 
     # Four cycles ran; cleanup ran on cycles 0 and 2.
     assert len(cycles) == 4

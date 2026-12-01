@@ -8,7 +8,7 @@ from telegram.error import NetworkError, TelegramError
 
 from config import BOT_TOKEN, DATABASE_URL, DUMP_CHAT_ID
 from db import Database
-from outbox_worker import run_outbox_worker
+from outbox_worker import OutboxWorker
 from telegram_utils import send_message_with_retry
 from twitch_monitor import start_twitch_monitor
 
@@ -77,7 +77,8 @@ async def post_init(application):
     )
     application.bot_data["twitch_task"] = twitch_task
 
-    outbox_task = asyncio.create_task(run_outbox_worker(application.bot, database))
+    outbox_worker = OutboxWorker(application.bot, database)
+    outbox_task = asyncio.create_task(outbox_worker.run())
     application.bot_data["outbox_task"] = outbox_task
 
 
