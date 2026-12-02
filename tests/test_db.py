@@ -39,15 +39,18 @@ class FakeConnection:
         fail_fetchval_times=0,
         execute_result="OK",
         fetch_rows=None,
+        fetchrow_result=None,
     ):
         self.event_id = event_id
         self.fail_outbox = fail_outbox
         self.fail_fetchval_times = fail_fetchval_times
         self.execute_result = execute_result
         self.fetch_rows = fetch_rows if fetch_rows is not None else []
+        self.fetchrow_result = fetchrow_result
         self.fetchvals = []
         self.executes = []
         self.fetches = []
+        self.fetchrows = []
         self.transaction_ctx = FakeTransaction()
 
     def transaction(self):
@@ -63,6 +66,10 @@ class FakeConnection:
     async def fetch(self, sql, *args):
         self.fetches.append((sql, args))
         return self.fetch_rows
+
+    async def fetchrow(self, sql, *args):
+        self.fetchrows.append((sql, args))
+        return self.fetchrow_result
 
     async def execute(self, sql, *args):
         self.executes.append((sql, args))
@@ -405,3 +412,282 @@ async def test_delete_old_sent_outbox_rows_unparsable_status_returns_zero(
     deleted = await database.delete_old_sent_outbox_rows(retain_days=30)
 
     assert deleted == 0
+
+
+# Outing tracker tables.
+
+def test_schema_creates_outing_tables():
+    for fragment in [
+        "CREATE TABLE IF NOT EXISTS outings",
+        "name TEXT NOT NULL",
+        "group_chat_id TEXT NOT NULL",
+        "status TEXT NOT NULL DEFAULT 'open'",
+        "CHECK (status IN ('open', 'closed'))",
+        "CREATE TABLE IF NOT EXISTS outing_attendees",
+        "PRIMARY KEY (outing_id, user_id)",
+        "CREATE TABLE IF NOT EXISTS outing_photos",
+        "photo_data BYTEA NOT NULL",
+        "CREATE INDEX IF NOT EXISTS idx_outing_photos_outing",
+        "CREATE TABLE IF NOT EXISTS outing_expenses",
+        "amount_cents INT NOT NULL",
+        "CREATE INDEX IF NOT EXISTS idx_outing_expenses_outing",
+        "CREATE TABLE IF NOT EXISTS outing_ratings",
+        "rating INT CHECK (rating BETWEEN 1 AND 5)",
+        "CREATE TABLE IF NOT EXISTS paynow_numbers",
+        "phone_number TEXT NOT NULL",
+    ]:
+        assert fragment in db.SCHEMA_SQL
+
+
+@pytest.mark.asyncio
+async def test_create_outing(monkeypatch):
+    conn = FakeConnection(event_id=7)
+    database, pool = make_database(conn, monkeypatch)
+
+    outing_id = await database.create_outing(
+        name="KTV night",
+        group_chat_id="-100123",
+        created_by_user_id=111,
+        created_by_name="Reyes",
+    )
+
+    assert outing_id == 7
+
+    assert len(conn.fetchvals) == 1
+    sql, args = conn.fetchvals[0]
+    assert "INSERT INTO outings" in sql
+    assert "RETURNING id" in sql
+    assert args == ("KTV night", 111, "Reyes", "-100123")
+
+
+@pytest.mark.asyncio
+async def test_get_outing_returns_row(monkeypatch):
+    row = {"id": 7, "name": "KTV night", "status": "open"}
+    conn = FakeConnection(fetchrow_result=row)
+    database, pool = make_database(conn, monkeypatch)
+
+    assert await database.get_outing(7) == row
+
+    assert len(conn.fetchrows) == 1
+    sql, args = conn.fetchrows[0]
+    assert "FROM outings" in sql
+    assert "WHERE id = $1" in sql
+    assert args == (7,)
+
+
+@pytest.mark.asyncio
+async def test_get_outing_returns_none_when_missing(monkeypatch):
+    conn = FakeConnection(fetchrow_result=None)
+    database, pool = make_database(conn, monkeypatch)
+
+    assert await database.get_outing(99) is None
+
+
+@pytest.mark.asyncio
+async def test_list_outings(monkeypatch):
+    rows = [{"id": 7, "name": "KTV night"}, {"id": 6, "name": "Hotpot"}]
+    conn = FakeConnection(fetch_rows=rows)
+    database, pool = make_database(conn, monkeypatch)
+
+    assert await database.list_outings(group_chat_id="-100123") == rows
+
+    assert len(conn.fetches) == 1
+    sql, args = conn.fetches[0]
+    assert "FROM outings" in sql
+    assert "WHERE group_chat_id = $1" in sql
+    assert "ORDER BY created_at DESC" in sql
+    assert args == ("-100123", 20)
+
+
+@pytest.mark.asyncio
+async def test_add_attendee(monkeypatch):
+    conn = FakeConnection()
+    database, pool = make_database(conn, monkeypatch)
+
+    await database.add_attendee(outing_id=7, user_id=111, display_name="Reyes")
+
+    assert len(conn.executes) == 1
+    sql, args = conn.executes[0]
+    assert "INSERT INTO outing_attendees" in sql
+    assert "ON CONFLICT (outing_id, user_id)" in sql
+    assert args == (7, 111, "Reyes")
+
+
+@pytest.mark.asyncio
+async def test_list_attendees(monkeypatch):
+    rows = [{"user_id": 111, "display_name": "Reyes"}]
+    conn = FakeConnection(fetch_rows=rows)
+    database, pool = make_database(conn, monkeypatch)
+
+    assert await database.list_attendees(7) == rows
+
+    assert len(conn.fetches) == 1
+    sql, args = conn.fetches[0]
+    assert "FROM outing_attendees" in sql
+    assert args == (7,)
+
+
+@pytest.mark.asyncio
+async def test_save_photo(monkeypatch):
+    conn = FakeConnection(event_id=3)
+    database, pool = make_database(conn, monkeypatch)
+
+    photo_id = await database.save_photo(
+        outing_id=7,
+        user_id=111,
+        photo_data=b"\xff\xd8\xff",
+        display_name="Reyes",
+        file_name="photo.jpg",
+    )
+
+    assert photo_id == 3
+
+    assert len(conn.fetchvals) == 1
+    sql, args = conn.fetchvals[0]
+    assert "INSERT INTO outing_photos" in sql
+    assert "RETURNING id" in sql
+    assert args == (7, 111, "Reyes", b"\xff\xd8\xff", "photo.jpg")
+
+
+@pytest.mark.asyncio
+async def test_list_photos_excludes_bytes(monkeypatch):
+    rows = [{"id": 3, "file_name": "photo.jpg"}]
+    conn = FakeConnection(fetch_rows=rows)
+    database, pool = make_database(conn, monkeypatch)
+
+    assert await database.list_photos(7) == rows
+
+    assert len(conn.fetches) == 1
+    sql, args = conn.fetches[0]
+    assert "FROM outing_photos" in sql
+    # Bytes stay out of the list; get_photo fetches one photo's bytes.
+    assert "photo_data" not in sql
+    assert args == (7,)
+
+
+@pytest.mark.asyncio
+async def test_get_photo_returns_bytes(monkeypatch):
+    row = {"id": 3, "photo_data": b"\xff\xd8\xff"}
+    conn = FakeConnection(fetchrow_result=row)
+    database, pool = make_database(conn, monkeypatch)
+
+    assert await database.get_photo(3) == row
+
+    assert len(conn.fetchrows) == 1
+    sql, args = conn.fetchrows[0]
+    assert "photo_data" in sql
+    assert args == (3,)
+
+
+@pytest.mark.asyncio
+async def test_add_expense(monkeypatch):
+    conn = FakeConnection(event_id=5)
+    database, pool = make_database(conn, monkeypatch)
+
+    expense_id = await database.add_expense(
+        outing_id=7,
+        paid_by_user_id=111,
+        amount_cents=4550,
+        paid_by_name="Reyes",
+        description="Hotpot",
+    )
+
+    assert expense_id == 5
+
+    assert len(conn.fetchvals) == 1
+    sql, args = conn.fetchvals[0]
+    assert "INSERT INTO outing_expenses" in sql
+    assert "RETURNING id" in sql
+    assert args == (7, 111, "Reyes", 4550, "Hotpot")
+
+
+@pytest.mark.asyncio
+async def test_list_expenses(monkeypatch):
+    rows = [{"id": 5, "amount_cents": 4550}]
+    conn = FakeConnection(fetch_rows=rows)
+    database, pool = make_database(conn, monkeypatch)
+
+    assert await database.list_expenses(7) == rows
+
+    assert len(conn.fetches) == 1
+    sql, args = conn.fetches[0]
+    assert "FROM outing_expenses" in sql
+    assert "ORDER BY created_at" in sql
+    assert args == (7,)
+
+
+@pytest.mark.asyncio
+async def test_set_rating(monkeypatch):
+    conn = FakeConnection()
+    database, pool = make_database(conn, monkeypatch)
+
+    await database.set_rating(outing_id=7, user_id=111, rating=5)
+
+    assert len(conn.executes) == 1
+    sql, args = conn.executes[0]
+    assert "INSERT INTO outing_ratings" in sql
+    assert "ON CONFLICT (outing_id, user_id)" in sql
+    assert args == (7, 111, 5)
+
+
+@pytest.mark.asyncio
+async def test_set_rating_rejects_out_of_range(monkeypatch):
+    database = db.Database("postgresql://test")
+
+    with pytest.raises(ValueError, match="between 1 and 5"):
+        await database.set_rating(outing_id=7, user_id=111, rating=0)
+
+    with pytest.raises(ValueError, match="between 1 and 5"):
+        await database.set_rating(outing_id=7, user_id=111, rating=6)
+
+
+@pytest.mark.asyncio
+async def test_get_ratings(monkeypatch):
+    rows = [{"user_id": 111, "rating": 5}]
+    conn = FakeConnection(fetch_rows=rows)
+    database, pool = make_database(conn, monkeypatch)
+
+    assert await database.get_ratings(7) == rows
+
+    assert len(conn.fetches) == 1
+    sql, args = conn.fetches[0]
+    assert "FROM outing_ratings" in sql
+    assert args == (7,)
+
+
+@pytest.mark.asyncio
+async def test_set_paynow_number(monkeypatch):
+    conn = FakeConnection()
+    database, pool = make_database(conn, monkeypatch)
+
+    await database.set_paynow_number(
+        user_id=111, phone_number="+6591234567", display_name="Reyes"
+    )
+
+    assert len(conn.executes) == 1
+    sql, args = conn.executes[0]
+    assert "INSERT INTO paynow_numbers" in sql
+    assert "ON CONFLICT (user_id)" in sql
+    assert args == (111, "+6591234567", "Reyes")
+
+
+@pytest.mark.asyncio
+async def test_get_paynow_number(monkeypatch):
+    row = {"user_id": 111, "phone_number": "+6591234567"}
+    conn = FakeConnection(fetchrow_result=row)
+    database, pool = make_database(conn, monkeypatch)
+
+    assert await database.get_paynow_number(111) == row
+
+    assert len(conn.fetchrows) == 1
+    sql, args = conn.fetchrows[0]
+    assert "FROM paynow_numbers" in sql
+    assert args == (111,)
+
+
+@pytest.mark.asyncio
+async def test_get_paynow_number_returns_none_when_missing(monkeypatch):
+    conn = FakeConnection(fetchrow_result=None)
+    database, pool = make_database(conn, monkeypatch)
+
+    assert await database.get_paynow_number(222) is None

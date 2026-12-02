@@ -29,6 +29,10 @@ STREAM_LOG_CHAT_ID = _required("STREAM_LOG_CHAT_ID")
 # go to STREAM_LOG_CHAT_ID instead.
 DUMP_CHAT_ID = _required("DUMP_CHAT_ID")
 
+# Friend group chat where the outing tracker lives. Optional: the Twitch
+# side works without it; group features refuse when it is unset.
+FRIEND_GROUP_CHAT_ID = os.getenv("FRIEND_GROUP_CHAT_ID")
+
 TWITCH_CLIENT_ID = _required("TWITCH_CLIENT_ID")
 TWITCH_CLIENT_SECRET = _required("TWITCH_CLIENT_SECRET")
 

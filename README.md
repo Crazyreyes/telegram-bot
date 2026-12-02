@@ -52,6 +52,7 @@ python main.py
 | `BOT_TOKEN` | Telegram bot token from [@BotFather](https://t.me/BotFather) |
 | `STREAM_LOG_CHAT_ID` | Telegram chat ID that receives the stream notifications |
 | `DUMP_CHAT_ID` | Telegram chat ID for the bot's own messages (e.g. startup notices) |
+| `FRIEND_GROUP_CHAT_ID` | Friend group chat ID where the outing tracker lives (optional) |
 | `TWITCH_CLIENT_ID` | Twitch API client ID from the [Twitch developer console](https://dev.twitch.tv/console) |
 | `TWITCH_CLIENT_SECRET` | Twitch API client secret |
 | `TWITCH_STREAMERS` | Comma-separated Twitch usernames to monitor, e.g. `streamer_one,streamer_two` |
